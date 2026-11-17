@@ -224,8 +224,14 @@
     .mapa .mh { text-align:center; font-size:var(--t-micro); color:var(--apagado); }
     .mapa .md { font-size:var(--t-micro); color:var(--apagado); font-weight:var(--p-medio); align-self:center; }
     .mapa .mc { height:2rem; border-radius:6px; display:grid; place-items:center; font-size:var(--t-micro); font-weight:var(--p-fuerte); cursor:default; }
-    .mapa .mc.c0 { background:var(--franja-0-fondo); color:var(--franja-0-texto); } .mapa .mc.c1 { background:var(--franja-1-fondo); color:var(--franja-1-texto); }
-    .mapa .mc.c2 { background:var(--franja-2-fondo); color:var(--franja-2-texto); } .mapa .mc.c3 { background:var(--franja-3-fondo); color:var(--franja-3-texto); }
+    /* El semaforo de claro a oscuro y el volumen en un solo azul (16/11): ver
+       MAPA_FONDO y VOLUMEN_FONDO en paleta.py. */
+    .mapa .mc.c0, .tag.mapa-0 { background:var(--mapa-0-fondo); color:var(--mapa-0-texto); } .mapa .mc.c1, .tag.mapa-1 { background:var(--mapa-1-fondo); color:var(--mapa-1-texto); }
+    .mapa .mc.c2, .tag.mapa-2 { background:var(--mapa-2-fondo); color:var(--mapa-2-texto); } .mapa .mc.c3, .tag.mapa-3 { background:var(--mapa-3-fondo); color:var(--mapa-3-texto); }
+    .mapa .mc.v0, .escala-vol i.v0 { background:var(--volumen-0-fondo); color:var(--volumen-0-texto); } .mapa .mc.v1, .escala-vol i.v1 { background:var(--volumen-1-fondo); color:var(--volumen-1-texto); }
+    .mapa .mc.v2, .escala-vol i.v2 { background:var(--volumen-2-fondo); color:var(--volumen-2-texto); } .mapa .mc.v3, .escala-vol i.v3 { background:var(--volumen-3-fondo); color:var(--volumen-3-texto); }
+    .mapa .mc.v4, .escala-vol i.v4 { background:var(--volumen-4-fondo); color:var(--volumen-4-texto); }
+    .escala-vol { display:inline-flex; gap:2px; vertical-align:middle; } .escala-vol i { width:22px; height:12px; border-radius:3px; display:inline-block; }
     .mapa .mc.vacia { background:var(--fondo-suave); color:var(--otros); font-weight:var(--p-normal); }
     .mapa .mc.fuera { background:repeating-linear-gradient(45deg, var(--carril), var(--carril) 4px, #fff 4px, #fff 8px); }
     .leyenda-mapa { display:flex; gap:6px; align-items:center; flex-wrap:wrap; margin-top:.75rem; font-size:var(--t-micro); color:var(--apagado); }
@@ -3494,21 +3500,28 @@ function renderMapaClientes(celdas, horario, diasLab) {
   const fmtP = v => v.toLocaleString('es', { maximumFractionDigits: v < 10 ? 1 : 0 });
   document.getElementById('sub-mapa').textContent = 'Clientes distintos que escribieron en cada hora, promedio por día · para ver si llegó mucho o poco';
   el.style.setProperty('--horas', horas.length);
+  // Un solo azul, mas oscuro = mas clientes (16/11): cinco niveles contra la
+  // hora con mas clientes de la grilla visible. Antes eran todas blancas y el
+  // pico solo se encontraba leyendo los numeros.
+  const visibles = (celdas || []).filter(c => dias.includes(c.d) && horas.includes(c.h) && c.prom);
+  const maxProm = Math.max(0, ...visibles.map(c => c.prom));
+  const nivel = v => maxProm ? Math.min(4, Math.floor(v / maxProm * 5)) : 0;
   el.innerHTML = `<span></span>${horas.map(h => `<span class="mh">${h}</span>`).join('')}` +
     dias.map(d => `<span class="md">${DIAS[d]}</span>` + horas.map(h => {
       const c = idx[`${d}-${h}`];
       if (!c || !c.prom) return _fueraHorario(d, h)
         ? `<span class="mc fuera" title="${DIAS[d]} ${h}:00 · fuera de horario · ningún cliente"></span>`
         : `<span class="mc vacia" title="${DIAS[d]} ${h}:00 · ningún cliente">0</span>`;
-      return `<span class="mc neutro" tabindex="0" data-mapa="${fmtP(c.prom)} clientes|${DIAS[d]} de ${h}:00 a ${h + 1}:00 · promedio por día">${fmtP(c.prom)}</span>`;
+      return `<span class="mc v${nivel(c.prom)}" tabindex="0" data-mapa="${fmtP(c.prom)} clientes|${DIAS[d]} de ${h}:00 a ${h + 1}:00 · promedio por día">${fmtP(c.prom)}</span>`;
     }).join('')).join('');
   el.querySelectorAll('[data-mapa]').forEach(c => {
     const [v, ctx] = c.dataset.mapa.split('|');
     c.addEventListener('mousemove', ev => mostrarTipSimple(ev, v, ctx));
     c.addEventListener('mouseleave', ocultarTipSimple);
   });
-  document.getElementById('leyenda-mapa').innerHTML = '<span>El número es el promedio de clientes que escribieron en esa hora, por día. Un cliente que manda varios mensajes cuenta una vez.' +
-    (_hayFuera(horas, dias) ? ' Rayado: fuera de horario.' : '') + '</span>';
+  document.getElementById('leyenda-mapa').innerHTML = '<span>Menos clientes</span><span class="escala-vol" aria-hidden="true">' +
+    [0, 1, 2, 3, 4].map(i => `<i class="v${i}"></i>`).join('') + '</span><span>Más clientes · el número es el promedio de clientes que escribieron en esa hora, por día; un cliente que manda varios mensajes cuenta una vez' +
+    (_hayFuera(horas, dias) ? ' · rayado: fuera de horario' : '') + '</span>';
   const conDato = (celdas || []).filter(c => dias.includes(c.d) && horas.includes(c.h) && c.prom);
   if (!conDato.length) { hall.textContent = 'Todavía no hay mensajes de clientes en este periodo.'; return; }
   const pico = conDato.reduce((p, c) => c.prom > p.prom ? c : p);
@@ -3537,7 +3550,8 @@ function renderMapaHoras(celdas, horario, diasLab, clientes) {
     c.addEventListener('mousemove', ev => mostrarTipSimple(ev, fmtSeg(Number(seg)), ctx));
     c.addEventListener('mouseleave', ocultarTipSimple);
   });
-  document.getElementById('leyenda-mapa').innerHTML = (FRANJAS || []).map((f, i) => `<span class="tag ${_TAGS[Math.min(i, 3)]}">${f.tag}</span>`).join('') +
+  // La leyenda con los mismos colores que las celdas, no los del resto del tablero.
+  document.getElementById('leyenda-mapa').innerHTML = (FRANJAS || []).map((f, i) => `<span class="tag mapa-${Math.min(i, 3)}">${f.tag}</span>`).join('') +
     '<span>· el número es la mediana en minutos · punto: menos de 3 respuestas' +
     (_hayFuera(horas, dias) ? ' · rayado: fuera de horario' : '') + '</span>';
   // La frase de arriba: la peor hora con muestra suficiente.

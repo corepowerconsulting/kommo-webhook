@@ -54,6 +54,22 @@ FRANJAS = ['#22c55e', '#eab308', '#f97316', '#dc2626']
 FRANJAS_FONDO = ['#dcfce7', '#fef3c7', '#ffedd5', '#fee2e2']
 FRANJAS_TEXTO = ['#166534', '#92400e', '#9a3412', '#991b1b']
 
+# --- Mapa de dia y hora (16/11) -----------------------------------------------
+# Las celdas del mapa usaban FRANJAS_FONDO, que son los cuatro casi igual de
+# claros (L* 92 a 96): en deuteranopia 'Ideal' y 'Critico' quedaban a delta E
+# 3.4, el mismo color. Aca el semaforo es el mismo pero cada franja es mas
+# oscura que la anterior (L* 96 -> 91 -> 70 -> 40), asi que el orden se lee por
+# claridad aunque no se distinga el tono: el par mas parecido en deuteranopia
+# sube a 23.8. Texto de cada celda medido en >= 6.5:1.
+MAPA_FONDO = ['#dcfce7', '#fde68a', '#fb923c', '#b91c1c']
+MAPA_TEXTO = ['#166534', '#78350f', '#431407', '#ffffff']
+
+# Clientes por hora: volumen, que no es ni bueno ni malo, asi que no va con el
+# semaforo sino con un solo azul de claro (pocos) a oscuro (muchos). Cinco
+# niveles; el par mas parecido en deuteranopia a delta E 19.
+VOLUMEN_FONDO = ['#eff6ff', '#bfdbfe', '#60a5fa', '#2563eb', '#1e3a8a']
+VOLUMEN_TEXTO = ['#1e3a8a', '#1e3a8a', '#0f172a', '#ffffff', '#ffffff']
+
 # --- Asesores: identifican personas, no calidad -------------------------------
 # Sin verde ni rojo: en esta pantalla esos dos ya significan "bien" y "mal", y
 # un asesor pintado de rojo pareceria que atiende mal.
@@ -91,6 +107,10 @@ def para_css():
     for i, (pleno, f, t) in enumerate(zip(FRANJAS, FRANJAS_FONDO, FRANJAS_TEXTO)):
         pares += [(f'franja-{i}', pleno),
                   (f'franja-{i}-fondo', f), (f'franja-{i}-texto', t)]
+    for i, (f, t) in enumerate(zip(MAPA_FONDO, MAPA_TEXTO)):
+        pares += [(f'mapa-{i}-fondo', f), (f'mapa-{i}-texto', t)]
+    for i, (f, t) in enumerate(zip(VOLUMEN_FONDO, VOLUMEN_TEXTO)):
+        pares += [(f'volumen-{i}-fondo', f), (f'volumen-{i}-texto', t)]
     return '\n'.join(f'      --{n}: {v};' for n, v in pares)
 
 
