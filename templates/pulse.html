@@ -433,7 +433,10 @@
       position:fixed; z-index:60; pointer-events:none;
       background:rgba(15,23,42,.92); color:#fff;
       padding:6px 10px; border-radius:8px;
-      font-size:var(--t-micro); line-height:var(--lh-texto); white-space:nowrap;
+      font-size:var(--t-micro); line-height:var(--lh-texto);
+      /* Las explicaciones largas (Respuestas, Atendidos) se parten en varias
+         lineas en vez de cruzar media pantalla; las cortas entran en una. */
+      white-space:normal; max-width:min(26rem, 90vw);
       box-shadow:0 4px 14px rgba(15,23,42,.28);
       display:flex; align-items:center; gap:7px;
     }
@@ -1722,8 +1725,9 @@ function renderExtraLeads(containerId, leads) {
 // no baile entre refrescos.
 //
 // Los leads que hoy atendio SOLO el bot van en una fila aparte: se los
-// acredita al bot y no al responsable del lead, y asi la tabla suma exactamente
-// lo que dice la tarjeta "Atendidos hoy" (que cuenta a los dos).
+// acredita al bot y no al responsable del lead. Desde el 26/11 un cliente al
+// que le escribieron dos personas cuenta para las dos, asi que la columna
+// puede sumar algo mas que la tarjeta "Atendidos hoy", que cuenta clientes.
 const SOLO_BOT = 'Solo el bot';
 const SIN_ASIGNAR_UI = 'Sin asignar';
 
@@ -1754,7 +1758,11 @@ function renderAsesoresAhora(noResp, trabajados, soloBot) {
     // Se guarda tambien CUAL es (20/10): el clic en la espera abre ese lead.
     if ((l.espera_seg || 0) >= f.peor) { f.peor = l.espera_seg || 0; f.peorLead = l; }
   });
-  (trabajados || []).forEach(l => { fila(l.asesor || SIN_ASIGNAR_UI).hoy += 1; });
+  // Un cliente cuenta para cada persona que le escribio en horario (26/11):
+  // la misma regla que la columna Atendidos de "Como va cada asesor".
+  (trabajados || []).forEach(l => {
+    (l.asesores && l.asesores.length ? l.asesores : [l.asesor || SIN_ASIGNAR_UI]).forEach(n => { fila(n).hoy += 1; });
+  });
   if ((soloBot || []).length) fila(SOLO_BOT).hoy += soloBot.length;
 
   const lista = Object.values(filas);
@@ -1790,7 +1798,7 @@ function renderAsesoresAhora(noResp, trabajados, soloBot) {
       ${cab('Críticos')}
       ${cab('Sin responder', ICO_ALERTA)}
       ${cab('Espera más larga')}
-      ${cab('Atendidos', ICO_CHECK)}
+      ${cab(`<span class="th-info" ${_EXPLICA.atend}>Atendidos</span>`, ICO_CHECK)}
       ${cab(cmp ? `vs ${fmtDiaCorto(cmp.fecha)}` : 'vs otro día')}
     </div>
     <div class="divide-y divide-slate-50">
@@ -3213,6 +3221,10 @@ let _ULT_VEND = null;
 const _EXPLICA = {
   med: 'data-tip data-tip-label="Mediana" data-tip-detalle="la mitad de los clientes recibió respuesta en menos de este tiempo"',
   p90: 'data-tip data-tip-label="P90" data-tip-detalle="9 de cada 10 clientes recibieron respuesta en menos de este tiempo"',
+  // Escritas para que no se confundan entre si (Luis, 24/11): una cuenta
+  // veces que se contesto a alguien que esperaba, la otra cuenta personas.
+  resp: 'data-tip data-tip-label="Respuestas" data-tip-detalle="cuántas veces el asesor contestó a un cliente que le había escrito y estaba esperando respuesta. Con estas se calcula la mediana. Los mensajes de seguimiento no cuentan"',
+  atend: 'data-tip data-tip-label="Atendidos" data-tip-detalle="cuántos clientes distintos recibieron al menos un mensaje del asesor dentro del horario de atención, haya escrito primero el cliente o el asesor. Cada cliente cuenta una sola vez, aunque reciba varios mensajes"',
 };
 // "Mensajes por venta" con el nombre de la ultima conversion de la cuenta:
 // Ventas -> venta, Citas -> cita, Pedidos -> pedido.
@@ -3238,37 +3250,44 @@ function renderVendedores(porAsesor, metricas) {
   const convCols = (vals, base) => vals.map(v => `<td>${_convCel(v, base)}</td>`).join('');
   const pill = seg => `<span class="tag ${_TAGS[Math.min(_franjaDe(seg), 3)]}">${fmtSeg(seg)}</span>`;
   const msjDe = a => _MSJ ? (_MSJ.por_asesor[a.asesor] || [0, 0]) : null;
+  // Atendidos (Luis, 24/11): el bot no atiende a nadie, va con raya.
+  const _atendCel = a => a.sin_puesto === 'automático' || !_MSJ || !_MSJ.atendidos
+    ? '<span class="text-slate-300">—</span>' : (_MSJ.atendidos[a.asesor] || 0).toLocaleString('es');
   const finConv = (a, auto) => !nConv ? '' : auto ? '<td class="text-slate-300">—</td>'.repeat(nConv + 1)
     : convCols(convDe(a), (_CONV.atendidos_por_asesor || {})[a.asesor]) + `<td>${_mpvCel((_CONV.msj_por_venta || {})[a.asesor], a.asesor)}</td>`;
   const fila = (a, apagada) => `<tr class="${apagada ? 'apagada' : ''}"><td class="izq nombre">${a.asesor}${a.sin_puesto ? `<span class="muestra-baja">${a.sin_puesto}</span>` : ''}</td>
       <td>${pill(a.mediana_seg)}</td><td>${apagada ? '' : _cambioAsesor(a)}</td><td class="spark-cel">${_sparkAsesor(a.serie)}</td><td>${fmtSeg(a.p90_seg)}</td><td>${_lineaRep(a.distribucion)}</td>
-      <td>${a.total.toLocaleString('es')}</td><td>${_msjCel(msjDe(a))}</td>${finConv(a, a.sin_puesto === 'automático')}</tr>`;
+      <td>${a.total.toLocaleString('es')}</td><td>${_atendCel(a)}</td><td>${_msjCel(msjDe(a))}</td>${finConv(a, a.sin_puesto === 'automático')}</tr>`;
   const cambioEquipo = () => { const a = _ANT && _ANT.metricas && _ANT.metricas.total ? _ANT.metricas : null;
     return a ? _cambioAsesor({ asesor: '__equipo__', mediana_seg: metricas.mediana_seg, _antes: a.mediana_seg }) : ''; };
-  const columnas = 8 + (nConv ? nConv + 1 : 0);
+  const columnas = 9 + (nConv ? nConv + 1 : 0);
   const todas = personas.map(a => fila(a, false)).concat(resto.map(a => fila(a, true)));
   const filasHtml = _ABIERTA.vend ? todas : todas.slice(0, FILAS_RECOGIDAS);
   _botonVerMas('mas-vendedores', 'vend', todas.length, 'los más lentos primero', () => renderVendedores(..._ULT_VEND));
   const grupo = (txt, n, tip) => `<th class="grupo-conv" colspan="${n}">${tip ? `<span class="th-info" data-tip data-tip-label="${txt}" data-tip-detalle="${tip}">${txt}</span>` : txt}</th>`;
-  tabla.innerHTML = '<thead><tr><th></th>' + grupo('Velocidad', 5) + grupo('Carga de trabajo', 2)
+  tabla.innerHTML = '<thead><tr><th></th>' + grupo('Velocidad', 5) + grupo('Carga de trabajo', 3)
     + (nConv ? grupo('Convertidos', nConv + 1, 'leads que llegaron en el periodo a la etapa de conversión del embudo, sin importar cuándo entraron; debajo, la tasa sobre los clientes atendidos') : '') + '</tr>'
     + `<tr><th class="izq">Asesor</th><th><span class="th-info" ${_EXPLICA.med}>Mediana</span> ▾</th><th>Cambio</th><th>Últimas 2 semanas</th><th><span class="th-info" ${_EXPLICA.p90}>P90</span></th><th>Reparto por franja</th>`
-    + `<th>Respuestas</th><th><span class="th-info" data-tip data-tip-label="Mensajes enviados" data-tip-detalle="todos los que mandó en el periodo, no solo las respuestas; pasa el mouse por el número para ver cuántos salieron desde Kommo y cuántos desde el celular">Mensajes enviados</span></th>`
+    // Explicaciones emergentes de Respuestas y Atendidos (Luis, 24/11).
+    + `<th><span class="th-info" ${_EXPLICA.resp}>Respuestas</span></th>`
+    + `<th><span class="th-info" ${_EXPLICA.atend}>Atendidos</span></th>`
+    + `<th><span class="th-info" data-tip data-tip-label="Mensajes enviados" data-tip-detalle="todos los que mandó en el periodo, no solo las respuestas; pasa el mouse por el número para ver cuántos salieron desde Kommo y cuántos desde el celular">Mensajes enviados</span></th>`
     + (nConv ? _CONV.nombres.map(n => `<th>${n}</th>`).join('') + `<th>Mensajes<br>por ${_singular(_CONV.nombres[nConv - 1])}</th>` : '') + '</tr></thead><tbody>'
     + (filasHtml.join('') || `<tr><td colspan="${columnas}" class="izq text-slate-500">Sin respuestas en el periodo</td></tr>`)
     + (personas.length > 1 && metricas && metricas.total ? `<tr class="equipo"><td class="izq">Equipo</td><td>${pill(metricas.mediana_seg)}</td><td>${cambioEquipo()}</td>
       <td class="spark-cel">${_sparkAsesor(_SERIE_EQUIPO)}</td><td>${fmtSeg(metricas.p90_seg)}</td><td>${_lineaRep(metricas.distribucion)}</td>
-      <td>${metricas.total.toLocaleString('es')}</td><td>${_msjCel(_MSJ ? _MSJ.total : null)}</td>
+      <td>${metricas.total.toLocaleString('es')}</td><td>${_MSJ && _MSJ.atendidos_total != null ? _MSJ.atendidos_total.toLocaleString('es') : '—'}</td><td>${_msjCel(_MSJ ? _MSJ.total : null)}</td>
       ${nConv ? convCols(_CONV.total, _CONV.atendidos_total) + `<td>${_mpvCel(_CONV.msj_por_venta_total, 'el equipo')}</td>` : ''}</tr>` : '') + '</tbody>';
 }
 // Excel: un CSV con separador ; y BOM, que Excel abre con acentos y columnas.
 function descargarVendedores() {
   const nombresConv = _CONV ? _CONV.nombres : [];
   const mpv = a => { const p = _CONV && (_CONV.msj_por_venta || {})[a.asesor]; return p && p[1] ? Math.round(p[0] / p[1]) : ''; };
-  const filas = [['Asesor', 'Mediana (s)', 'P90 (s)', ...((FRANJAS || []).map(f => f.tag)), 'Respuestas', 'Sin autor', 'Mensajes enviados', 'Desde Kommo', 'Desde el celular',
+  const filas = [['Asesor', 'Mediana (s)', 'P90 (s)', ...((FRANJAS || []).map(f => f.tag)), 'Respuestas', 'Atendidos', 'Sin autor', 'Mensajes enviados', 'Desde Kommo', 'Desde el celular',
                   ...nombresConv, 'Clientes atendidos', ...(nombresConv.length ? ['Mensajes por ' + _singular(nombresConv[nombresConv.length - 1])] : []), 'Observación']]
     .concat(_VEND.map(a => { const m = (_MSJ && _MSJ.por_asesor[a.asesor]) || [0, 0];
-      return [a.asesor, a.mediana_seg, a.p90_seg, ...(a.distribucion || []).map(x => x.count), a.total, a.por_canal || 0, m[0] + m[1], m[0], m[1],
+      return [a.asesor, a.mediana_seg, a.p90_seg, ...(a.distribucion || []).map(x => x.count), a.total,
+        a.sin_puesto === 'automático' ? '' : ((_MSJ && _MSJ.atendidos || {})[a.asesor] || 0), a.por_canal || 0, m[0] + m[1], m[0], m[1],
         ...nombresConv.map((_, i) => ((_CONV.por_asesor[a.asesor] || [])[i] || 0)), ...(nombresConv.length ? [(_CONV.atendidos_por_asesor || {})[a.asesor] || 0, mpv(a)] : []), a.sin_puesto || '']; }));
   const csv = '\ufeff' + filas.map(f => f.map(c => `"${String(c).replace(/"/g, '""')}"`).join(';')).join('\r\n');
   const a = document.createElement('a');

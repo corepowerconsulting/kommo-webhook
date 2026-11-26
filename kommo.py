@@ -5320,6 +5320,19 @@ def _mensajes_hasta(cursor, subdomain, ventas):
         total[0] += n; total[1] += 1
     return dict(por_asesor), total
 
+def _quien_escribio(campo, uid, autor, responsible_user_id):
+    """La persona a la que se le cuenta un mensaje saliente que no es del bot:
+    el campo Asesor del lead si la cuenta lo usa, si no quien lo mando si
+    Kommo lo identifico, si no el responsable del lead (lo que sale del
+    celular no dice quien fue). La usan Mensajes enviados y Atendidos, en el
+    periodo y en el dia, para que una misma persona se cuente igual."""
+    campo = (campo or '').strip()
+    if campo:
+        return campo
+    if uid:
+        return nombre_de_remitente(uid, autor) or f'usuario {uid}'
+    return nombre_asesor(responsible_user_id) or SIN_ASIGNAR
+
 def _mensajes_por_asesor(cursor, subdomain, desde_ts, hasta_ts, asesor_ids=(), asesores_nombre=(),
                          embudos_sel=(), etapas_sel=()):
     """Mensajes enviados en el periodo por cada asesor, partidos en desde
@@ -5335,7 +5348,8 @@ def _mensajes_por_asesor(cursor, subdomain, desde_ts, hasta_ts, asesor_ids=(), a
     698 del bot contra 9.580 de personas por el mismo canal) y que la mediana
     deja afuera porque no se sabe quien fue; para contar mensajes alcanza.
 
-    Devuelve {'por_asesor': {nombre: [kommo, celular]}, 'total': [kommo, celular]}."""
+    Devuelve {'por_asesor': {nombre: [kommo, celular]}, 'total': [kommo, celular],
+              'atendidos': {nombre: clientes}, 'atendidos_total': clientes}."""
     if desde_ts is None or hasta_ts is None:
         return None
     cursor.execute(
@@ -5352,6 +5366,12 @@ def _mensajes_por_asesor(cursor, subdomain, desde_ts, hasta_ts, asesor_ids=(), a
             'SELECT lead_id, responsible_user_id, asesor_nombre, pipeline_id, status_id '
             'FROM leads_estado WHERE subdomain = %s AND lead_id = ANY(%s)', (subdomain, leads))
         meta = {str(r['lead_id']): r for r in cursor.fetchall()}
+    # Atendidos deja afuera los leads borrados en Kommo, igual que el dia.
+    eliminados = set()
+    if leads:
+        cursor.execute('SELECT lead_id FROM leads_eliminados WHERE subdomain = %s AND lead_id = ANY(%s)',
+                       (subdomain, leads))
+        eliminados = {str(r['lead_id']) for r in cursor.fetchall()}
     historias = _historias_de(cursor, subdomain, leads)
     claves = {l: [f['desde_ts'] for f in fs] for l, fs in historias.items()}
     autos = remitentes_auto_de(subdomain) - {AUTOR_DESCONOCIDO}
@@ -5360,6 +5380,11 @@ def _mensajes_por_asesor(cursor, subdomain, desde_ts, hasta_ts, asesor_ids=(), a
     ids, nombres = set(asesor_ids or ()), set(asesores_nombre or ())
     por_asesor = defaultdict(lambda: [0, 0])
     total = [0, 0]
+    atendidos, atendidos_total = defaultdict(set), set()
+    cfg = PULSE_CONFIG.get(subdomain, {})
+    tz_offset = cfg.get('tz_offset')
+    h_ini, h_fin = cfg.get('horario', (0, 24))
+    por_dia = _dias_lab(cfg)
     for lead_id, ts, autor, uid in mensajes:
         estado = _estado_por_turno(historias, claves, lead_id, ts, meta.get(lead_id))
         if filtra_embudo and not _pasa_embudo(estado, embudos_set, etapas_set):
@@ -5368,21 +5393,29 @@ def _mensajes_por_asesor(cursor, subdomain, desde_ts, hasta_ts, asesor_ids=(), a
             continue
         if nombres and (estado.get('asesor_nombre') or '') not in nombres:
             continue
-        campo = (estado.get('asesor_nombre') or '').strip()
         es_auto = (autor or '') in autos
         if es_auto:
             nombre = nombre_de_remitente(uid, autor) or f'usuario {uid}'
-        elif campo:
-            nombre = campo
-        elif uid:
-            nombre = nombre_de_remitente(uid, autor) or f'usuario {uid}'
         else:
-            nombre = nombre_asesor(estado.get('responsible_user_id')) or SIN_ASIGNAR
+            nombre = _quien_escribio(estado.get('asesor_nombre'), uid, autor, estado.get('responsible_user_id'))
         # El bot no tiene celular: sus mensajes van todos del lado de Kommo.
         k = 0 if (uid or es_auto) else 1
         por_asesor[nombre][k] += 1
         total[k] += 1
-    return {'por_asesor': dict(por_asesor), 'total': total}
+        # Atendidos (Luis, 24/11): clientes distintos a los que una persona les
+        # escribio dentro del horario, haya iniciado la conversacion o
+        # contestado. Misma regla de horario que "Atendidos hoy" del bloque de
+        # operacion (ver _leads_trabajados_hoy), para que el dia coincida.
+        if (not es_auto and autor != AUTOR_DESCONOCIDO and tz_offset is not None
+                and lead_id in meta and lead_id not in eliminados):
+            local = _ts_to_local(ts, tz_offset)
+            h = _horas_del_dia(local.weekday(), h_ini, h_fin, por_dia) or (h_ini, h_fin)
+            if h[0] <= local.hour < h[1]:
+                atendidos[nombre].add(lead_id)
+                atendidos_total.add(lead_id)
+    return {'por_asesor': dict(por_asesor), 'total': total,
+            'atendidos': {n: len(s) for n, s in atendidos.items()},
+            'atendidos_total': len(atendidos_total)}
 
 def _clientes_por_hora(cursor, subdomain, tz_offset, desde_ts, hasta_ts, asesor_ids=(),
                        sql_embudo='', params_embudo=()):
@@ -6641,8 +6674,10 @@ def comparar_snapshot(subdomain, tz_offset, h_ini, h_fin, fecha, corte, conn,
         'trabajados_hoy': len(est['trabajados_hoy']) + len(est['atendidos_solo_bot']),
         # Para la columna "vs el otro dia" de Detalle por asesor (16/10): cuantos
         # atendio cada uno ese dia, con el mismo nombre que muestra la tabla.
-        'atendidos_por_asesor': dict(Counter(l.get('asesor') or SIN_ASIGNAR
-                                             for l in est['trabajados_hoy'])),
+        # Cada lead cuenta para cada persona que le escribio (26/11), igual
+        # que la tabla de hoy; sin esa lista, para su asesor como antes.
+        'atendidos_por_asesor': dict(Counter(n for l in est['trabajados_hoy']
+                                             for n in (l.get('asesores') or [l.get('asesor') or SIN_ASIGNAR]))),
         'atendidos_solo_bot': len(est['atendidos_solo_bot']),
     }
 
@@ -6717,7 +6752,10 @@ def _leads_trabajados_hoy(subdomain, tz_offset, h_ini, h_fin, responsible_user_i
         if responsible_user_ids:
             query += ' AND responsible_user_id = ANY(%s)'
             params.append(list(responsible_user_ids))
-        if solo_abiertas:
+        # Ganados y perdidos SI cuentan como atendidos (Juan, 26/11): si el
+        # asesor le escribio hoy, lo atendio, aunque despues cerrara la venta.
+        # 'solo_abiertas' sigue valiendo para Sin responder, no aca.
+        if solo_abiertas and not corte:
             query += ' ' + FILTRO_SOLO_ABIERTAS
         if sql_embudo:
             query += sql_embudo
@@ -6728,6 +6766,21 @@ def _leads_trabajados_hoy(subdomain, tz_offset, h_ini, h_fin, responsible_user_i
         query += ' ORDER BY 5 DESC'      # por f_ult_msj_asesor
         c.execute(query, params)
         rows = c.fetchall()
+        # Cada mensaje de PERSONA del dia, para saber quien escribio y a que
+        # hora (Juan, 26/11, igual que la columna Atendidos del periodo).
+        msjs_persona = defaultdict(list)
+        if corte and rows:
+            c.execute('SELECT lead_id, ts, autor_nombre, user_id FROM mensajes_asesor '
+                      'WHERE subdomain = %s AND ts >= %s AND ts < %s AND lead_id = ANY(%s) '
+                      "AND NOT (COALESCE(autor_nombre, '') = ANY(%s))",
+                      (subdomain, inicio, fin, [r['lead_id'] for r in rows], autos))
+            for m in c.fetchall():
+                msjs_persona[str(m['lead_id'])].append(m)
+        # Asesor y responsable de CADA mensaje en el momento en que se mando,
+        # como en el periodo: si el campo Asesor cambio a mitad del dia, cada
+        # mensaje se cuenta para quien figuraba entonces.
+        historias = _historias_de(c, subdomain, list(msjs_persona)) if msjs_persona else {}
+        claves = {l: [f['desde_ts'] for f in fs] for l, fs in historias.items()}
     finally:
         if propia:
             conn.close()
@@ -6736,7 +6789,29 @@ def _leads_trabajados_hoy(subdomain, tz_offset, h_ini, h_fin, responsible_user_i
     # Con horario por dia, cada dia con sus horas; los dias que no se atiende
     # siguen usando el horario general, como siempre.
     por_dia = _dias_lab(PULSE_CONFIG.get(subdomain, {}))
+    def en_horario(ts):
+        local = _ts_to_local(ts, tz_offset)
+        h = _horas_del_dia(local.weekday(), h_ini, h_fin, por_dia) or (h_ini, h_fin)
+        return h[0] <= local.hour < h[1]
     for r in rows:
+        if corte and r.get('ultimo_de_persona') is not None:
+            # Atendido = una persona le escribio en horario, CUALQUIER mensaje
+            # del dia, no solo el ultimo: si contesto a las 10 y volvio a
+            # escribir a las 21, ya lo atendio en horario. Cuenta para cada
+            # persona que le escribio en horario ('asesores').
+            en_hora = [m for m in msjs_persona.get(str(r['lead_id']), []) if en_horario(m['ts'])]
+            if not en_hora:
+                continue
+            fila = dict(r)
+            fila['f_ult_msj_asesor'] = max(m['ts'] for m in en_hora)
+            salida = _fmt_lead_estado(fila, tz_offset, 'f_ult_msj_asesor')
+            def quien(m):
+                est = _estado_por_turno(historias, claves, str(r['lead_id']), m['ts'], r)
+                return _quien_escribio(est.get('asesor_nombre'), m['user_id'], m['autor_nombre'],
+                                       est.get('responsible_user_id'))
+            salida['asesores'] = sorted({quien(m) for m in en_hora})
+            por_persona.append(salida)
+            continue
         # El horario se mide sobre la respuesta que cuenta para esa lista: si
         # la persona contesto 09:00 y el bot 22:00, el lead se atendio en
         # horario y no deberia quedar afuera por el mensaje del bot.
