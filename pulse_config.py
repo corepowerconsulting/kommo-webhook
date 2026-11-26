@@ -112,6 +112,10 @@ ASESORES = {
     15369823: 'CAP 5',
     15369999: 'CAP 8',
     15870095: 'Gretel Ureña',   # inactiva en Kommo; se conserva por si aparece en datos viejos
+
+    # Marchancosa (alta del 26/11/2026, bajados de /api/v4/users). Un solo
+    # asesor: Luis Marroquin (inactivo) y el soporte ya estan arriba.
+    12630051: 'Daniel Villanueva Herrero',
 }
 
 # Remitentes AUTOMATICOS: mensajes salientes que no los escribio una persona.
@@ -365,6 +369,27 @@ PULSE_CONFIG = {
         # Metodo viejo, solo por compatibilidad: Pulse mide con los mensajes.
         'campos': {'cliente': 'F ult msj cliente', 'asesor': 'F ult msj asesor'},
         'tz_offset': -5,
+        'horario': (8, 18),
+        'dias_laborables': [0, 1, 2, 3, 4],
+        'franjas': [
+            {'label': '0 – 5 min',   'max_seg': 300,  'color': FRANJAS[0], 'tag': 'Ideal'},
+            {'label': '5 – 15 min',  'max_seg': 900,  'color': FRANJAS[1], 'tag': 'Bueno'},
+            {'label': '15 – 30 min', 'max_seg': 1800, 'color': FRANJAS[2], 'tag': 'Regular'},
+            {'label': '+30 min',     'max_seg': None,  'color': FRANJAS[3], 'tag': 'Crítico'},
+        ]
+    },
+    # Alta del 26/11/2026. Espana: la cuenta dice Europe/Madrid, +1 en
+    # invierno. PRIMERA cuenta con horario de verano: el 28/03/2027 pasa a +2
+    # y el 31/10/2027 vuelve a +1, y tz_offset es fijo, asi que hay que
+    # cambiarlo a mano en esas fechas. Horario, dias y franjas por defecto:
+    # CONFIRMAR con Juan el horario real (Daniel contesta sobre todo de 14 a 16
+    # y de 20 a 22, hora de Madrid).
+    'marchancosa': {
+        'nombre': 'Marchancosa',
+        'crm_domain': 'marchancosa.kommo.com',
+        # Metodo viejo, solo por compatibilidad: Pulse mide con los mensajes.
+        'campos': {'cliente': 'F ult msj cliente', 'asesor': 'F ult msj asesor'},
+        'tz_offset': 1,
         'horario': (8, 18),
         'dias_laborables': [0, 1, 2, 3, 4],
         'franjas': [
