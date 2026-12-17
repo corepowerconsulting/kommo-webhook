@@ -202,22 +202,10 @@ PULSE_CONFIG = {
             {'label': '+30 min',     'max_seg': None,  'color': FRANJAS[3], 'tag': 'Crítico'},
         ]
     },
-    'tucoytico': {
-        'nombre': 'TuCoyTico',
-        'crm_domain': 'tucoytico.kommo.com',
-        'campos': {'cliente': 'F ult msj cliente', 'asesor': 'F ult msj asesor'},
-        # San Salvador. Era la unica de las tres de El Salvador que ya estaba
-        # bien; las otras dos estaban en -5.
-        'tz_offset': -6,
-        'horario': (8, 18),
-        'dias_laborables': [0, 1, 2, 3, 4, 5],
-        'franjas': [
-            {'label': '0 – 5 min',   'max_seg': 300,  'color': FRANJAS[0], 'tag': 'Ideal'},
-            {'label': '5 – 15 min',  'max_seg': 900,  'color': FRANJAS[1], 'tag': 'Bueno'},
-            {'label': '15 – 30 min', 'max_seg': 1800, 'color': FRANJAS[2], 'tag': 'Regular'},
-            {'label': '+30 min',     'max_seg': None,  'color': FRANJAS[3], 'tag': 'Crítico'},
-        ]
-    },
+    # 'tucoytico' (TuCoyTico) se dio de baja el 17/12/2026: ya no es cliente.
+    # Sus datos siguen en la base; su ultimo webhook llego el 08/10/2026.
+    # Config que tenia, por si vuelve: San Salvador (-6), 8 a 18, lunes a
+    # sabado, franjas por defecto, campos 'F ult msj cliente/asesor'.
     'ventasdirectas': {
         'nombre': 'Ventas Directas',
         'crm_domain': 'ventasdirectas.kommo.com',
