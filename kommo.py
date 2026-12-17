@@ -2895,7 +2895,112 @@ def _vuelta_vigia(ahora=None):
                     elif aviso == 'volvio':
                         reg['avisado'], reg['ultimo_aviso'] = None, ahora
             _vigia['cuentas'][subdomain] = reg
+        try:
+            _revisar_datos(ahora)
+        except Exception as e:
+            print(f'❌ Vigia (datos): {e}')
         _vigia['ultima_vuelta'] = ahora
+
+# --- Lo que el webhook activo no dice (17/12) --------------------------------
+# El 16/12 una operacion masiva de Ventas Directas lleno la cola, se perdieron
+# 18.905 eventos y despues su webhook desaparecio, y nadie se entero en 17
+# horas. Que el webhook figure activo no alcanza: tambien hay que avisar si
+# se descartan eventos, si la base no guarda, o si una cuenta que suele
+# recibir mensajes lleva demasiado tiempo de horario laboral sin ninguno.
+#
+# "Demasiado" sale del ritmo de la propia cuenta: se avisa cuando, a su ritmo
+# de la ultima semana, ya tendrian que haber llegado SILENCIO_ESPERADOS
+# mensajes y no llego ninguno. Con 15 esperados, que no llegue ninguno por
+# casualidad tiene una probabilidad de 1 en 3 millones. Las cuentas con menos
+# de RITMO_MINIMO mensajes por hora de atencion no se vigilan asi: callarse
+# unas horas es normal para ellas.
+SILENCIO_ESPERADOS = 15
+# Y nunca antes de 90 minutos de horario: en Camara China (180 por hora) 15
+# esperados son 5 minutos, y a primera hora el ritmo real es mucho menor que
+# el promedio del dia. Una hora y media callada en horario ya no es normal.
+SILENCIO_MINIMO_SEG = 90 * 60
+RITMO_MINIMO = 1.0
+RITMO_CADA_SEG = 3600
+
+def _aviso_simple(clave, hay_problema, ahora, asunto, cuerpo, asunto_volvio, cuerpo_volvio):
+    """Avisa al aparecer un problema, recuerda cada RECORDATORIO_SEG mientras
+    siga, y avisa cuando se arregla. Marca 'avisado' solo si el correo salio."""
+    reg = _vigia.setdefault('datos', {}).setdefault(clave, {})
+    if hay_problema:
+        if not reg.get('avisado'):
+            if _enviar_aviso(asunto, cuerpo):
+                reg.update(avisado=True, desde=ahora, ultimo_aviso=ahora)
+        elif ahora - reg.get('ultimo_aviso', 0) >= RECORDATORIO_SEG:
+            horas = (ahora - reg.get('desde', ahora)) / 3600
+            if _enviar_aviso(asunto.replace('PULSE:', f'PULSE (sigue, {horas:.0f} h):', 1), cuerpo):
+                reg['ultimo_aviso'] = ahora
+    elif reg.get('avisado'):
+        if _enviar_aviso(asunto_volvio, cuerpo_volvio):
+            reg.update(avisado=False, ultimo_aviso=ahora)
+    reg['problema'] = bool(hay_problema)
+
+def _ritmo_de(cursor, subdomain, cfg, ahora):
+    """Mensajes de clientes por hora de atencion, en la ultima semana."""
+    cache = _vigia.setdefault('ritmo', {})
+    v = cache.get(subdomain)
+    if v and ahora - v[0] < RITMO_CADA_SEG:
+        return v[1]
+    tz, (h_ini, h_fin), dias = cfg['tz_offset'], cfg['horario'], _dias_lab(cfg)
+    desde = int(ahora) - 7 * 86400
+    cursor.execute('SELECT ts FROM mensajes_cliente WHERE subdomain = %s AND ts > %s', (subdomain, desde))
+    n = sum(1 for (ts,) in cursor.fetchall() if _en_horario_laboral(_ts_to_local(ts, tz), h_ini, h_fin, dias))
+    horas = _work_seconds_between(_ts_to_local(desde, tz), _ts_to_local(int(ahora), tz), h_ini, h_fin, dias) / 3600
+    ritmo = n / horas if horas else 0
+    cache[subdomain] = (ahora, ritmo)
+    return ritmo
+
+def _revisar_datos(ahora):
+    # 1. Eventos descartados por la cola llena desde la vuelta anterior.
+    total = _CARGA['descartados_cola_llena']
+    nuevos = total - _vigia.get('descartados_visto', total)
+    _vigia['descartados_visto'] = total
+    if nuevos > 0:
+        _enviar_aviso(f'PULSE: se descartaron {nuevos:,} eventos de Kommo'.replace(',', '.'),
+                      f'En los últimos {VIGIA_CADA_SEG // 60} minutos la cola de webhooks se llenó y '
+                      f'se perdieron {nuevos:,} eventos.\n\n'.replace(',', '.') +
+                      'Suele ser una operación masiva en el Kommo de un cliente (mover, reasignar o '
+                      'importar muchos leads). Revisar /health/carga y, cuando pase, recuperar los '
+                      'mensajes de esa ventana con scripts/rellenar_huecos.py.')
+    # 2. La base no esta guardando.
+    fallos = _fallos_en(VENTANA_SALUD_SEG)
+    _aviso_simple('__base__', fallos > 0, ahora,
+                  'PULSE: los webhooks no se están guardando',
+                  f'En los últimos 15 minutos fallaron {fallos} escrituras en la base. '
+                  f'Último error: {_CARGA.get("ultimo_error_escritura")}\n\nRevisar /health/carga y Supabase.',
+                  'PULSE: la base vuelve a guardar', 'Las escrituras en la base volvieron a funcionar.')
+    # 3. Cuentas en silencio durante su horario de atencion.
+    conn = get_conn()
+    try:
+        c = conn.cursor()
+        for sub, cfg in PULSE_CONFIG.items():
+            ritmo = _ritmo_de(c, sub, cfg, ahora)
+            c.execute('SELECT MAX(ts) FROM mensajes_cliente WHERE subdomain = %s', (sub,))
+            ultimo = (c.fetchone() or [None])[0]
+            if not ultimo or ritmo < RITMO_MINIMO:
+                _vigia['datos'].setdefault(sub, {})['problema'] = False
+                continue
+            h_ini, h_fin = cfg['horario']
+            callado = _calc_tiempo_efectivo(int(ultimo), int(ahora), cfg['tz_offset'], h_ini, h_fin, _dias_lab(cfg))
+            esperados = ritmo * callado / 3600
+            nombre = cfg.get('nombre', sub)
+            _aviso_simple(sub, esperados >= SILENCIO_ESPERADOS and callado >= SILENCIO_MINIMO_SEG, ahora,
+                          f'PULSE: {nombre} no recibe mensajes',
+                          f'{nombre} ({sub}) lleva {callado / 3600:.1f} horas de su horario de atención sin '
+                          f'ningún mensaje de clientes. A su ritmo de la última semana ({ritmo:.0f} por hora) '
+                          f'ya tendrían que haber llegado unos {esperados:.0f}.\n\n'
+                          f'Último mensaje: {_hora_de_cuenta(ultimo, sub)}.\n\n'
+                          'Revisar en el Kommo de la cuenta que el webhook de PULSE exista y esté activo, '
+                          'y /health/vigia.',
+                          f'PULSE: {nombre} vuelve a recibir mensajes',
+                          f'Volvieron a llegar mensajes de {nombre} ({sub}). Lo del medio se recupera '
+                          'con scripts/rellenar_huecos.py.')
+    finally:
+        conn.close()
 
 # --- Leads eliminados y fusionados en Kommo (27/10) --------------------------
 # Kommo registra cada lead eliminado (evento lead_deleted) y cada fusion
