@@ -1435,7 +1435,12 @@ def _escribir_cambios(cursor, subdomain, cambios):
 # 5.000 son decenas de MB. La rafaga mas grande medida (14/09, Ventas Directas)
 # fueron ~7.800 eventos de Kommo en dos minutos, y de esos nos llegan solo los
 # 5 tipos suscritos, a veces varios leads en un mismo POST.
-COLA_WEBHOOKS_MAX = 5000
+#
+# Subida a 30.000 (17/12): el 16/12 a las 23:00 Ventas Directas cambio ~14.000
+# leads de una vez, la cola de 5.000 se lleno y se descartaron 18.905 eventos,
+# tambien de las demas cuentas. En el pico hubo ~24.000 esperando; 30.000 lo
+# cubre con margen. Con el plan de 2 GB entra holgado: el proceso usaba 456 MB.
+COLA_WEBHOOKS_MAX = 30000
 
 # Trabajadores que vacian la cola. Cada uno tiene una conexion abierta a
 # Supabase todo el tiempo, asi que no conviene que sean muchos.
