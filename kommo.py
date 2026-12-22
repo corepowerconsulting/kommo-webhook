@@ -117,6 +117,13 @@ _CARGA = {
     'cola_maxima': 0,
     'cuando_cola_maxima': None,
     'descartados_cola_llena': 0,
+    # Fila de mensajes y conversaciones (22/12), aparte de la de leads.
+    'cola_prioritaria_maxima': 0,
+    'cuando_cola_prioritaria_maxima': None,
+    'descartados_prioritaria': 0,
+    # Avisos de cambio de etapa y de responsable que llegan solos: no se usan
+    # (lo mismo viene en el de lead actualizado) y no entran a ninguna fila.
+    'ignorados_duplicados': 0,
     'procesados_cola': 0,
     # Escrituras a la base. El 31/08/2026 Supabase entro en modo solo lectura y
     # estuvimos 43 horas recibiendo webhooks sin guardar uno solo. Nadie se
@@ -1446,8 +1453,55 @@ COLA_WEBHOOKS_MAX = 30000
 # Supabase todo el tiempo, asi que no conviene que sean muchos.
 TRABAJADORES_WEBHOOK = 4
 
+# Dos filas (22/12). El 16/12 y el 19/12 dos operaciones masivas (Ventas
+# Directas, Ecoambiental: miles de leads cambiados de una vez) llenaron la
+# fila unica y se perdieron mensajes de chat de las demas cuentas. Ahora:
+#   prioritaria  mensajes entrantes y salientes, y conversaciones. Es lo que
+#                mide el tablero; los trabajadores la vacian SIEMPRE primero y
+#                una rafaga de leads no puede llenarla.
+#   leads        lead actualizado y lo demas. Si una operacion masiva la
+#                desborda, solo se pierden cambios de leads.
+COLA_PRIORITARIA_MAX = 30000
+_cola_prioritaria = queue.Queue(maxsize=COLA_PRIORITARIA_MAX)
 _cola_webhooks = queue.Queue(maxsize=COLA_WEBHOOKS_MAX)
 _trabajadores = []
+
+# Avisos que solo traen cambio de etapa o de responsable: medido el 21/12, el
+# 99 % y el 98 % llegan con un lead actualizado del mismo lead en menos de 5 s,
+# y de ellos solo se guardaba una fila sin contenido. En la rafaga del 19/12
+# eran la mitad de los avisos.
+_PREFIJOS_PRIORITARIOS = ('message[', 'outgoing_message[', 'talk[')
+_PREFIJOS_DUPLICADOS = ('leads[status]', 'leads[responsible]')
+
+_RAIZ_AVISO = re.compile(r'^([a-z_]+)\[([a-z_]+)\]')
+
+def _fila_de(data):
+    """'prioritaria', 'leads' o None (ignorar) segun lo que trae el aviso.
+
+    Se mira de que entidades habla (leads[update], message[add]...), no cada
+    clave: un campo suelto que no conozcamos no cambia la decision."""
+    raices = set()
+    for k in data:
+        m = _RAIZ_AVISO.match(k)
+        if m and m.group(1) != 'account':
+            raices.add(f'{m.group(1)}[{m.group(2)}]')
+    if any(r.startswith(_PREFIJOS_PRIORITARIOS) for r in raices):
+        return 'prioritaria'
+    if raices and all(r in _PREFIJOS_DUPLICADOS for r in raices):
+        return None
+    return 'leads'
+
+def _siguiente_webhook():
+    """El proximo aviso a procesar y su fila: siempre primero los mensajes."""
+    while True:
+        try:
+            return _cola_prioritaria, _cola_prioritaria.get_nowait()
+        except queue.Empty:
+            pass
+        try:
+            return _cola_webhooks, _cola_webhooks.get(timeout=0.2)
+        except queue.Empty:
+            continue
 _trabajadores_lock = threading.Lock()
 _trabajadores_pid = None
 
@@ -1461,7 +1515,7 @@ REINTENTOS_WEBHOOK = 3
 def _trabajador_webhooks():
     _hilo_local.reusar = True
     while True:
-        data, intentos = _cola_webhooks.get()
+        fila, (data, intentos) = _siguiente_webhook()
         try:
             _hilo_local.fallos = 0
             _procesar_webhook(data)
@@ -1473,7 +1527,7 @@ def _trabajador_webhooks():
                 _CARGA['reintentos_cola'] += 1
                 time.sleep(5 * 2 ** intentos)
                 try:
-                    _cola_webhooks.put_nowait((data, intentos + 1))
+                    fila.put_nowait((data, intentos + 1))
                 except queue.Full:
                     _CARGA['perdidos_tras_reintentos'] += 1
             else:
@@ -1482,7 +1536,7 @@ def _trabajador_webhooks():
         except Exception as e:
             print(f"❌ Trabajador de webhooks: {e}")
         finally:
-            _cola_webhooks.task_done()
+            fila.task_done()
 
 def _asegurar_trabajadores():
     """Arranca los trabajadores la primera vez, DENTRO del proceso que atiende.
@@ -1515,18 +1569,24 @@ def _encolar_webhook(data):
         # lo toma el trabajador que siga vivo o el que se reponga despues.
         _CARGA['hilos_rechazados'] += 1
         print(f"❌ No se pudo arrancar un trabajador de webhooks: {e}")
+    tipo = _fila_de(data)
+    if tipo is None:
+        _CARGA['ignorados_duplicados'] += 1
+        return
+    fila = _cola_prioritaria if tipo == 'prioritaria' else _cola_webhooks
     try:
-        _cola_webhooks.put_nowait((data, 0))
+        fila.put_nowait((data, 0))
     except queue.Full:
         # Se responde 200 igual: perder un evento es mucho mas barato que
         # perder la cuenta entera con el webhook apagado.
-        _CARGA['descartados_cola_llena'] += 1
-        print("❌ Cola de webhooks llena, evento descartado")
+        _CARGA['descartados_prioritaria' if tipo == 'prioritaria' else 'descartados_cola_llena'] += 1
+        print(f"❌ Cola de webhooks ({tipo}) llena, evento descartado")
         return
-    n = _cola_webhooks.qsize()
-    if n > _CARGA['cola_maxima']:
-        _CARGA['cola_maxima'] = n
-        _CARGA['cuando_cola_maxima'] = datetime.utcnow().isoformat()
+    n = fila.qsize()
+    clave = 'cola_prioritaria_maxima' if tipo == 'prioritaria' else 'cola_maxima'
+    if n > _CARGA[clave]:
+        _CARGA[clave] = n
+        _CARGA['cuando_' + clave] = datetime.utcnow().isoformat()
 
 @atexit.register
 def _vaciar_cola_al_salir():
@@ -1536,7 +1596,7 @@ def _vaciar_cola_al_salir():
     # retira el ultimo evento, aunque todavia lo este guardando, y el proceso
     # terminaba con esa escritura a medias (revision del 26/09).
     limite = time.monotonic() + 20
-    while (_cola_webhooks.unfinished_tasks and time.monotonic() < limite
+    while ((_cola_prioritaria.unfinished_tasks or _cola_webhooks.unfinished_tasks) and time.monotonic() < limite
            and any(t.is_alive() for t in _trabajadores)):
         time.sleep(0.2)
 
@@ -2642,6 +2702,13 @@ def health_carga():
         'cola_maxima':                _CARGA['cola_maxima'],
         'cuando_cola_maxima':         _CARGA['cuando_cola_maxima'],
         'descartados_cola_llena':     _CARGA['descartados_cola_llena'],
+        # La fila de mensajes y conversaciones (22/12): descartados aca SI son
+        # mensajes perdidos. La de arriba es la de leads.
+        'cola_prioritaria_ahora':     _cola_prioritaria.qsize(),
+        'cola_prioritaria_maxima':    _CARGA['cola_prioritaria_maxima'],
+        'cuando_cola_prioritaria_maxima': _CARGA['cuando_cola_prioritaria_maxima'],
+        'descartados_prioritaria':    _CARGA['descartados_prioritaria'],
+        'ignorados_duplicados':       _CARGA['ignorados_duplicados'],
         'procesados_cola':            _CARGA['procesados_cola'],
         'trabajadores_vivos':         sum(1 for t in _trabajadores if t.is_alive()),
         # Lo PRIMERO que hay que mirar. Recibir no es guardar: el 31/08 se
@@ -2955,17 +3022,26 @@ def _ritmo_de(cursor, subdomain, cfg, ahora):
     return ritmo
 
 def _revisar_datos(ahora):
-    # 1. Eventos descartados por la cola llena desde la vuelta anterior.
-    total = _CARGA['descartados_cola_llena']
-    nuevos = total - _vigia.get('descartados_visto', total)
-    _vigia['descartados_visto'] = total
-    if nuevos > 0:
-        _enviar_aviso(f'PULSE: se descartaron {nuevos:,} eventos de Kommo'.replace(',', '.'),
-                      f'En los últimos {VIGIA_CADA_SEG // 60} minutos la cola de webhooks se llenó y '
-                      f'se perdieron {nuevos:,} eventos.\n\n'.replace(',', '.') +
-                      'Suele ser una operación masiva en el Kommo de un cliente (mover, reasignar o '
-                      'importar muchos leads). Revisar /health/carga y, cuando pase, recuperar los '
-                      'mensajes de esa ventana con scripts/rellenar_huecos.py.')
+    # 1. Eventos descartados por una fila llena desde la vuelta anterior. Los
+    # de la fila de mensajes son mensajes perdidos; los de la de leads, solo
+    # cambios de leads (22/12).
+    for clave, que, recuperar in (
+            ('descartados_prioritaria', 'MENSAJES de chat',
+             'Esos mensajes faltan en el tablero: cuando pase, recuperarlos con '
+             'scripts/rellenar_huecos.py para esa ventana.'),
+            ('descartados_cola_llena', 'cambios de leads',
+             'Los mensajes de chat NO se pierden (van por otra fila). Esos leads '
+             'pueden quedar con el responsable o la etapa de antes hasta su '
+             'proximo cambio en Kommo.')):
+        total = _CARGA[clave]
+        nuevos = total - _vigia.get('visto_' + clave, total)
+        _vigia['visto_' + clave] = total
+        if nuevos > 0:
+            _enviar_aviso(f'PULSE: se descartaron {nuevos:,} avisos de Kommo ({que})'.replace(',', '.'),
+                          f'En los últimos {VIGIA_CADA_SEG // 60} minutos la fila de {que} se llenó y '
+                          f'se perdieron {nuevos:,} avisos.\n\n'.replace(',', '.') +
+                          'Suele ser una operación masiva en el Kommo de un cliente (mover, reasignar o '
+                          'importar muchos leads). Revisar /health/carga.\n\n' + recuperar)
     # 2. La base no esta guardando.
     fallos = _fallos_en(VENTANA_SALUD_SEG)
     _aviso_simple('__base__', fallos > 0, ahora,
